@@ -140,6 +140,8 @@ def refresh_heading():
 
 
 def build_demo():
+    # Keep bundled media available when temporary inference results expire.
+    gr.set_static_paths(paths=[EXAMPLES])
     panel = dict(show_label=False, min_width=0, height="var(--pose-media-height)",
                  elem_classes="pose-media")
     with gr.Blocks(title=TITLE, fill_width=True, delete_cache=(3600, 86400)) as demo:
