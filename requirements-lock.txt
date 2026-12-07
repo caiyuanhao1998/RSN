@@ -9,7 +9,7 @@ cuda-toolkit==12.6.3
 cycler==0.12.1
 Cython==3.3.1
 easydict==1.14
-filelock==4.2.11
+filelock==4.3.0
 fonttools==4.68.0
 fsspec==2026.9.0
 gdown==6.5.1
