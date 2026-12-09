@@ -17,6 +17,15 @@ LOCK = Lock()
 LOG = logging.getLogger(__name__)
 
 
+def _reset_lock():
+    global LOCK
+    LOCK = Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_lock)
+
+
 @lru_cache(maxsize=1)
 def _read_counts(day, cache_window):
     first = (day - timedelta(days=29)).isoformat()
@@ -29,10 +38,12 @@ def _read_counts(day, cache_window):
     return counts_by_day.get(last, 0), sum(counts_by_day.values())
 
 
-def usage_counts():
+def usage_counts(*, refresh=False):
     """Return today's count and the count across the last 30 Pacific dates."""
     with LOCK:
         try:
+            if refresh:
+                _read_counts.cache_clear()
             day = datetime.now(PACIFIC).date()
             # Use a new cache key every 30 seconds so other workers' writes become visible.
             return _read_counts(day, int(monotonic() // 30))

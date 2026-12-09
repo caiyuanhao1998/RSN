@@ -1,15 +1,21 @@
 """Gradio interface for RSN image and video inference."""
 from functools import lru_cache, partial
+import math
 import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+
+ZERO_GPU = os.environ.get("SPACES_ZERO_GPU", "").lower() in {"1", "true", "t"}
+if ZERO_GPU:
+    import spaces
 
 import cv2
 import gradio as gr
 from gradio.utils import get_upload_folder
 import torch
 
-from pipeline import MODEL_REPO, PosePipeline, draw_poses, process_video
+from pipeline import (MODEL_REPO, PosePipeline, download_detector, draw_poses,
+                      load_pose_model, process_video)
 from usage_stats import USAGE_DIR, record_success, usage_counts
 
 ROOT = Path(__file__).resolve().parent
@@ -21,16 +27,27 @@ SITE = "https://caiyuanhao1998.github.io/RSN-Project/"
 PAPER = "https://arxiv.org/abs/2003.04030"
 
 
+POSE_WEIGHTS = os.environ.get("RSN_POSE_WEIGHTS")
+DETECTOR_WEIGHTS = os.environ.get("RSN_DETECTOR_WEIGHTS")
+PRELOADED_POSE_MODEL = None
+if ZERO_GPU:
+    # ZeroGPU transfers weights placed on CUDA during startup to its workers.
+    torch.set_num_threads(1)
+    PRELOADED_POSE_MODEL = load_pose_model(POSE_WEIGHTS, "cuda")
+    DETECTOR_WEIGHTS = DETECTOR_WEIGHTS or download_detector()
+
+
 @lru_cache(maxsize=1)
 def get_pipeline():
-    device = os.environ.get("RSN_DEVICE")
+    device = "cuda" if ZERO_GPU else os.environ.get("RSN_DEVICE")
     cuda = torch.cuda.is_available() if not device else device.startswith("cuda")
     return PosePipeline(
-        pose_weights=os.environ.get("RSN_POSE_WEIGHTS"),
-        detector_weights=os.environ.get("RSN_DETECTOR_WEIGHTS"),
+        pose_weights=POSE_WEIGHTS,
+        detector_weights=DETECTOR_WEIGHTS,
         device=device,
         threads=int(os.environ.get("RSN_THREADS", "2")),
         pose_batch=16 if cuda else 4,
+        pose_model=PRELOADED_POSE_MODEL,
     )
 
 
@@ -67,6 +84,23 @@ def estimate_video(video, person_score, joint_score, show_boxes, flip, max_side,
         raise gr.Error(str(exc)) from exc
     record_success()
     return str(output), f"{stats['frames']} frames processed. Peak detections per frame {stats['max_people']}."
+
+
+def video_gpu_duration(video, *_args, **_kwargs):
+    if not video:
+        return 8
+    capture = cv2.VideoCapture(str(video))
+    try:
+        frames = capture.get(cv2.CAP_PROP_FRAME_COUNT)
+    finally:
+        capture.release()
+    # The timed demo clips used at most 0.4 seconds per frame on the GPU path.
+    return math.ceil(8 + 0.55 * frames) if math.isfinite(frames) and frames > 0 else 60
+
+
+if ZERO_GPU:
+    estimate_image = spaces.GPU(duration=8)(estimate_image)
+    estimate_video = spaces.GPU(duration=video_gpu_duration)(estimate_video)
 
 
 def media_examples(sources):
@@ -111,7 +145,7 @@ def connect_media(fn, source, settings, result, controls, examples, heading):
     upload.upload(set_source, upload, [source, *outputs], **immediate)
     gr.on([source.input, source.clear], clear_result, outputs=outputs, **immediate)
     estimate = run.click(fn, inputs, outputs, api_name=fn.__name__, concurrency_id="pose")
-    estimate.success(refresh_heading, outputs=heading, **immediate)
+    estimate.success(partial(refresh_heading, fresh=True), outputs=heading, **immediate)
     for button, path in examples:
         button.click(partial(set_source, path), outputs=[source, *outputs], **immediate)
 
@@ -135,8 +169,8 @@ def render_heading(today=None, recent=None):
     )
 
 
-def refresh_heading():
-    return render_heading(*usage_counts())
+def refresh_heading(*, fresh=False):
+    return render_heading(*usage_counts(refresh=fresh))
 
 
 def build_demo():

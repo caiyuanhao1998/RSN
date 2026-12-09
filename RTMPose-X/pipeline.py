@@ -129,20 +129,27 @@ class YOLOXPersonDetector:
         return np.column_stack((boxes[picked], scores[picked]))
 
 
+def load_pose_model(pose_weights, device):
+    device = torch.device(device)
+    model = fuse_model(load_model(pose_weights or download_pose()).eval())
+    dtype = torch.float16 if device.type == 'cuda' else torch.float32
+    model.to(dtype=dtype, memory_format=torch.channels_last)
+    return model.to(device)
+
+
 class PosePipeline:
     """Top-down pose inference on OpenCV BGR frames."""
 
-    def __init__(self, pose_weights=None, detector_weights=None, device=None, pose_batch=16, threads=2):
+    def __init__(self, pose_weights=None, detector_weights=None, device=None, pose_batch=16, threads=2, *,
+                 pose_model=None):
         if pose_batch < 1 or threads < 1:
             raise ValueError('The pose batch and thread count must be positive.')
         self.device = torch.device(device or ('cuda' if torch.cuda.is_available() else 'cpu'))
         self.pose_batch = pose_batch
         torch.set_num_threads(threads)
         self.detector = YOLOXPersonDetector(detector_weights or download_detector(), threads, self.device)
-        self.model = fuse_model(load_model(pose_weights or download_pose()).eval()).to(
-            self.device, memory_format=torch.channels_last)
-        if self.device.type == 'cuda':
-            self.model.half()
+        self.model = (pose_model if pose_model is not None
+                      else load_pose_model(pose_weights, self.device))
 
     @torch.inference_mode()
     def predict(self, frame, detection_confidence=.3, flip=False):
