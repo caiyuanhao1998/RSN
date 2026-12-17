@@ -1,4 +1,5 @@
 """Gradio interface for RSN image and video inference."""
+from base64 import b64encode
 from functools import lru_cache, partial
 import math
 import os
@@ -14,27 +15,35 @@ import gradio as gr
 from gradio.utils import get_upload_folder
 import torch
 
-from pipeline import (MODEL_REPO, PosePipeline, download_detector, draw_poses,
-                      load_pose_model, process_video)
-from usage_stats import USAGE_DIR, record_success, usage_counts
+from pipeline import (MODEL_REPO, PosePipeline, draw_poses, load_pose_model,
+                      process_video, resolve_detector_weights)
 
 ROOT = Path(__file__).resolve().parent
 EXAMPLES = ROOT / "examples"
+BADGES = ROOT.parent / "figures" / "badges"
 TITLE = "RSN · ECCV 2020"
 CODE = "https://github.com/caiyuanhao1998/RSN"
 WEIGHTS = f"https://huggingface.co/{MODEL_REPO}"
 SITE = "https://caiyuanhao1998.github.io/RSN-Project/"
 PAPER = "https://arxiv.org/abs/2003.04030"
+RESOURCES = (
+    ("GitHub", "github", CODE),
+    ("知乎 · 中文解读", "zhihu", "https://zhuanlan.zhihu.com/p/112297707"),
+    ("arXiv paper", "arxiv", PAPER),
+    ("Project page", "project", SITE),
+    ("COCO 2019 Keypoints winner", "coco-winner", SITE + "coco-leaderboard-2019.html"),
+    ("COCO 2019 Best Paper", "coco-best-paper", CODE + "/blob/master/figures/2019_best_paper.png"),
+    ("Hugging Face models", "huggingface-models", WEIGHTS),
+)
 
 
-POSE_WEIGHTS = os.environ.get("RSN_POSE_WEIGHTS")
-DETECTOR_WEIGHTS = os.environ.get("RSN_DETECTOR_WEIGHTS")
+DETECTOR_WEIGHTS = None
 PRELOADED_POSE_MODEL = None
 if ZERO_GPU:
     # ZeroGPU transfers weights placed on CUDA during startup to its workers.
     torch.set_num_threads(1)
-    PRELOADED_POSE_MODEL = load_pose_model(POSE_WEIGHTS, "cuda")
-    DETECTOR_WEIGHTS = DETECTOR_WEIGHTS or download_detector()
+    PRELOADED_POSE_MODEL = load_pose_model(None, "cuda")
+    DETECTOR_WEIGHTS = resolve_detector_weights()
 
 
 @lru_cache(maxsize=1)
@@ -42,7 +51,6 @@ def get_pipeline():
     device = "cuda" if ZERO_GPU else os.environ.get("RSN_DEVICE")
     cuda = torch.cuda.is_available() if not device else device.startswith("cuda")
     return PosePipeline(
-        pose_weights=POSE_WEIGHTS,
         detector_weights=DETECTOR_WEIGHTS,
         device=device,
         threads=int(os.environ.get("RSN_THREADS", "2")),
@@ -51,21 +59,27 @@ def get_pipeline():
     )
 
 
+def check_confidence(person_score, joint_score):
+    if any(value is None or not .05 <= value <= .95 for value in (person_score, joint_score)):
+        raise gr.Error("Enter both confidence values between 0.05 and 0.95.")
+
+
 def estimate_image(image, person_score, joint_score, show_boxes, flip):
     if image is None:
         raise gr.Error("Upload an image or select an example.")
+    check_confidence(person_score, joint_score)
     frame = cv2.cvtColor(image, cv2.COLOR_RGB2BGR)
     poses = get_pipeline().predict(frame, person_score, flip)
     result = cv2.cvtColor(draw_poses(frame, poses, joint_score, show_boxes), cv2.COLOR_BGR2RGB)
     count = len(poses)
     message = "1 person detected." if count == 1 else f"{count} people detected."
-    record_success()
     return result, message
 
 
 def estimate_video(video, person_score, joint_score, show_boxes, flip, max_side, progress=gr.Progress()):
     if not video:
         raise gr.Error("Upload a video or select an example.")
+    check_confidence(person_score, joint_score)
     progress(0, desc="Loading pose estimator")
     pipeline = get_pipeline()
     cache = Path(get_upload_folder())
@@ -82,8 +96,9 @@ def estimate_video(video, person_score, joint_score, show_boxes, flip, max_side,
     except (ValueError, OSError, RuntimeError) as exc:
         output.unlink(missing_ok=True)
         raise gr.Error(str(exc)) from exc
-    record_success()
-    return str(output), f"{stats['frames']} frames processed. Peak detections per frame {stats['max_people']}."
+    people = "1 person" if stats["max_people"] == 1 else f"{stats['max_people']} people"
+    frames = "1 frame" if stats["frames"] == 1 else f"{stats['frames']} frames"
+    return str(output), f"{frames} · Up to {people}"
 
 
 def video_gpu_duration(video, *_args, **_kwargs):
@@ -106,7 +121,7 @@ if ZERO_GPU:
 def media_examples(sources):
     examples = []
     with gr.Row(elem_classes="pose-samples"):
-        gr.HTML('<span>Examples</span>', apply_default_css=False, elem_classes="pose-samples-label")
+        gr.HTML("<h2>Examples</h2>", apply_default_css=False, elem_classes="pose-samples-label")
         for path in sources:
             thumbnail = path.with_suffix(".jpg")
             button = gr.Button(
@@ -117,15 +132,18 @@ def media_examples(sources):
     return examples
 
 
-def media_controls(kind):
-    with gr.Column(min_width=0, elem_id=f"{kind}-controls", elem_classes="pose-mode-controls"):
-        with gr.Row(elem_classes="pose-actions"):
-            upload = gr.UploadButton(
-                f"Upload {kind}", file_types=[kind], size="md", min_width=0,
-                elem_classes="pose-upload",
-            )
-            run = gr.Button("Estimate poses", variant="primary", size="md", min_width=0)
-        status = gr.Markdown(elem_classes="pose-status")
+def result_heading():
+    with gr.Row(elem_classes="pose-result-heading"):
+        gr.HTML("<h2>Estimated poses</h2>", apply_default_css=False)
+        return gr.Markdown(elem_classes="pose-status", min_width=0)
+
+
+def media_controls(kind, status):
+    with gr.Row(elem_id=f"{kind}-controls", elem_classes="pose-actions"):
+        upload = gr.UploadButton(
+            f"Upload {kind}", file_types=[kind], size="md", min_width=0, elem_classes="pose-upload",
+        )
+        run = gr.Button("Estimate poses", variant="primary", size="md", min_width=0)
     return upload, run, status
 
 
@@ -137,40 +155,28 @@ def clear_result():
     return None, ""
 
 
-def connect_media(fn, source, settings, result, controls, examples, heading):
+def connect_media(fn, source, settings, result, controls, examples):
     upload, run, status = controls
     inputs = [source, *settings]
     outputs = [result, status]
     immediate = dict(queue=False, show_progress="hidden", api_visibility="private")
     upload.upload(set_source, upload, [source, *outputs], **immediate)
     gr.on([source.input, source.clear], clear_result, outputs=outputs, **immediate)
-    estimate = run.click(fn, inputs, outputs, api_name=fn.__name__, concurrency_id="pose")
-    estimate.success(partial(refresh_heading, fresh=True), outputs=heading, **immediate)
+    run.click(fn, inputs, outputs, api_name=fn.__name__, concurrency_id="pose")
     for button, path in examples:
         button.click(partial(set_source, path), outputs=[source, *outputs], **immediate)
 
 
-def render_heading(today=None, recent=None):
-    today_text = f"{today:,}" if today is not None else "—"
-    recent_text = f"{recent:,}" if recent is not None else "—"
-    note = ("Successful pose estimates in Pacific time"
-            if today is not None else "Usage counts are currently unavailable")
-    return (
-        '<header id="pose-heading"><div class="pose-heading-row">'
-        f'<h1>{TITLE}</h1>'
-        f'<div class="pose-usage" role="status" aria-label="Successful estimates" title="{note}">'
-        f'<span>Last 30 days <strong>{recent_text}</strong></span>'
-        f'<span>Today <strong>{today_text}</strong></span></div></div>'
-        '<div class="pose-meta"><p>Multi-person pose estimation</p><nav aria-label="Project resources">'
-        f'<a href="{SITE}" target="_blank" rel="noopener">Project page</a>'
-        f'<a href="{PAPER}" target="_blank" rel="noopener">Paper</a>'
-        f'<a href="{CODE}" target="_blank" rel="noopener">GitHub</a>'
-        f'<a href="{WEIGHTS}" target="_blank" rel="noopener">Weights</a></nav></div></header>'
-    )
-
-
-def refresh_heading(*, fresh=False):
-    return render_heading(*usage_counts(refresh=fresh))
+def project_badges():
+    links = []
+    for label, name, url in RESOURCES:
+        svg = (BADGES / f"{name}.svg").read_bytes()
+        data = b64encode(svg).decode("ascii")
+        links.append(
+            f'<a href="{url}" title="{label}" target="_blank" rel="noopener noreferrer">'
+            f'<img src="data:image/svg+xml;base64,{data}" alt="{label}"></a>'
+        )
+    return '<nav aria-label="Project resources">' + "".join(links) + '</nav>'
 
 
 def build_demo():
@@ -179,12 +185,14 @@ def build_demo():
     panel = dict(show_label=False, min_width=0, height="var(--pose-media-height)",
                  elem_classes="pose-media")
     with gr.Blocks(title=TITLE, fill_width=True, delete_cache=(3600, 86400)) as demo:
-        heading = gr.HTML(render_heading(), apply_default_css=False, elem_id="pose-header")
-        with gr.Tabs(elem_id="pose-tabs"):
-            with gr.Tab("Image", elem_id="image-tab"):
-                image_examples = media_examples(sorted(EXAMPLES.glob("*.jpg")))
-                with gr.Row(elem_classes="pose-panels"):
-                    with gr.Column(min_width=0, elem_classes="pose-pane"):
+        with gr.Row(elem_id="pose-header"):
+            gr.HTML(f"<h1>{TITLE}</h1><p>Multi-person pose estimation</p>",
+                    apply_default_css=False, elem_id="pose-heading")
+            gr.HTML(project_badges(), apply_default_css=False, elem_id="pose-badges")
+        with gr.Column(min_width=0, elem_id="pose-workspace"):
+            with gr.Tabs(elem_id="pose-tabs"):
+                with gr.Tab("Image", elem_id="image-tab"):
+                    with gr.Column(min_width=0, elem_classes=["pose-pane", "pose-input"]):
                         gr.HTML("<h2>Original image</h2>", apply_default_css=False)
                         input_image = gr.Image(
                             value=str(EXAMPLES / "basketball.jpg"), label="Original image",
@@ -192,18 +200,17 @@ def build_demo():
                             sources=["upload", "clipboard", "webcam"], buttons=["fullscreen"],
                             elem_id="image-source", **panel,
                         )
-                    with gr.Column(min_width=0, elem_classes="pose-pane"):
-                        gr.HTML("<h2>Estimated poses</h2>", apply_default_css=False)
+                    image_examples = media_examples(sorted(EXAMPLES.glob("*.jpg")))
+                    with gr.Column(min_width=0, elem_classes=["pose-pane", "pose-output"]):
+                        image_status = result_heading()
                         output_image = gr.Image(
                             label="Estimated poses",
                             interactive=False, buttons=["fullscreen", "download"],
                             elem_id="image-result", **panel,
                         )
-            with gr.Tab("Video", elem_id="video-tab"):
-                video_sources = sorted((EXAMPLES / "videos").glob("*.mp4"))
-                video_examples = media_examples(video_sources)
-                with gr.Row(elem_classes="pose-panels"):
-                    with gr.Column(min_width=0, elem_classes="pose-pane"):
+                with gr.Tab("Video", elem_id="video-tab"):
+                    video_sources = sorted((EXAMPLES / "videos").glob("*.mp4"))
+                    with gr.Column(min_width=0, elem_classes=["pose-pane", "pose-input"]):
                         gr.HTML("<h2>Original video</h2>", apply_default_css=False)
                         input_video = gr.Video(
                             value=video_sources[0] if video_sources else None,
@@ -211,48 +218,78 @@ def build_demo():
                             sources=["upload", "webcam"], interactive=True,
                             elem_id="video-source", **panel,
                         )
-                    with gr.Column(min_width=0, elem_classes="pose-pane"):
-                        gr.HTML("<h2>Estimated poses</h2>", apply_default_css=False)
+                        # Keep the existing API's max_side choices. The demo always uses 960 px.
+                        resolution = gr.Dropdown([640, 960, 1280], value=960, visible=False)
+                    video_examples = media_examples(video_sources)
+                    with gr.Column(min_width=0, elem_classes=["pose-pane", "pose-output"]):
+                        video_status = result_heading()
                         output_video = gr.Video(
                             label="Estimated poses",
                             format="mp4", interactive=False, buttons=["download"],
                             elem_id="video-result", **panel,
                         )
-        with gr.Column(min_width=0, elem_id="pose-controls"):
-            image_controls = media_controls("image")
-            video_controls = media_controls("video")
-            with gr.Accordion("Inference Settings", open=False, elem_id="pose-settings"):
-                with gr.Row():
-                    person = gr.Slider(.05, .95, value=.30, step=.01, label="Person confidence")
-                    joint = gr.Slider(.05, .95, value=.30, step=.01, label="Joint confidence")
-                    resolution = gr.Dropdown(
-                        [640, 960, 1280], value=960, label="Video output long side (px)",
-                        elem_id="video-resolution",
-                    )
-                with gr.Row():
-                    boxes = gr.Checkbox(label="Show person boxes", scale=0, min_width=160)
-                    flip = gr.Checkbox(label="Use flip inference", scale=0, min_width=160)
+            with gr.Row(elem_id="pose-settings"):
+                gr.HTML("<h2>Settings</h2>", apply_default_css=False, elem_id="settings-heading")
+                confidence = dict(value=.30, minimum=.05, maximum=.95, step=.01, precision=2,
+                                  min_width=0, buttons=[], elem_classes="pose-confidence")
+                person = gr.Slider(label="Person confidence", elem_id="person-score", **confidence)
+                boxes = gr.Checkbox(label="Show boxes", min_width=0, elem_id="show-boxes")
+                joint = gr.Slider(label="Joint confidence", elem_id="joint-score", **confidence)
+                flip = gr.Checkbox(label="Flip inference", min_width=0, elem_id="use-flip")
+        image_controls = media_controls("image", image_status)
+        video_controls = media_controls("video", video_status)
         options = [person, joint, boxes, flip]
-        connect_media(estimate_image, input_image, options, output_image, image_controls, image_examples, heading)
-        connect_media(estimate_video, input_video, [*options, resolution], output_video, video_controls, video_examples, heading)
-        demo.load(refresh_heading, outputs=heading, queue=False, show_progress="hidden", api_visibility="private")
+        connect_media(estimate_image, input_image, options, output_image, image_controls, image_examples)
+        connect_media(estimate_video, input_video, [*options, resolution], output_video, video_controls, video_examples)
     return demo.queue(default_concurrency_limit=1)
 
 
 demo = build_demo()
 
 if __name__ == "__main__":
-    theme = gr.themes.Base(primary_hue="zinc", secondary_hue="zinc", neutral_hue="zinc").set(
-        body_background_fill="white", body_text_color_subdued="#626267",
-        body_text_color_subdued_dark="#bdbdc2",
-        button_primary_background_fill="#262626", button_primary_background_fill_hover="#111111",
-        button_primary_text_color="white", button_primary_border_color="#262626",
-        button_primary_background_fill_dark="#ededed", button_primary_background_fill_hover_dark="white",
-        button_primary_text_color_dark="#191919", button_primary_border_color_dark="#ededed",
+    fonts = tuple(gr.themes.Font(name) for name in ("Inter", "system-ui", "sans-serif"))
+    theme = gr.themes.Base(primary_hue="indigo", neutral_hue="slate", font=fonts).set(
+        body_background_fill="#f5f7fb", border_color_primary="#d6deea",
+        body_text_color_subdued="#475870", body_text_color_subdued_dark="*neutral_300",
+        button_primary_background_fill="#3659a1", button_primary_background_fill_hover="#294783",
+        button_primary_background_fill_dark="#425fa6", button_primary_background_fill_hover_dark="#506eb8",
+        button_primary_text_color="white", button_primary_text_color_dark="white",
+        layout_gap="12px", block_shadow="none",
     )
     demo.launch(
         theme=theme,
         css_paths=ROOT / "app.css",
+        js="""() => {
+            // The Hub resizes its iframe to the app. Use the outer viewport to size previews.
+            const root = document.documentElement;
+            function fit(height) {
+                if (height <= 0) return;
+                const tabs = document.getElementById("pose-tabs");
+                tabs?.classList.toggle("pose-short", height < 710);
+                tabs?.classList.toggle("pose-compact", height < 678);
+                if (root.style.getPropertyValue("--pose-viewport") === height + "px") return;
+                root.style.setProperty("--pose-viewport", height + "px");
+                if (window.parentIFrame?.size) {
+                    requestAnimationFrame(() => {
+                        const app = document.getElementById("pose-header")?.parentElement;
+                        if (app) window.parentIFrame.size(Math.ceil(app.offsetTop + app.offsetHeight + 14));
+                    });
+                }
+            }
+            if (window.parent === window) {
+                window.addEventListener("resize", () => fit(innerHeight));
+                fit(innerHeight);
+                return;
+            }
+            function connect() {
+                if (!window.parentIFrame?.getPageInfo) return;
+                window.removeEventListener("message", connect);
+                window.parentIFrame.getPageInfo(({clientHeight, offsetTop}) => {
+                    fit(clientHeight - Math.max(0, offsetTop));
+                });
+            }
+            window.addEventListener("message", connect);
+            connect();
+        }""",
         footer_links=[],
-        blocked_paths=[str(USAGE_DIR)],
     )

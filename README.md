@@ -6,10 +6,10 @@
   <a href="https://arxiv.org/abs/2003.04030"><img src="https://img.shields.io/badge/arXiv-RSN-B31B1B" alt="arXiv paper"></a>
   <a href="https://caiyuanhao1998.github.io/RSN-Project/"><img src="figures/badges/project-page.svg" alt="Project Page"></a>
   <a href="https://huggingface.co/CaiYuanhao/RSN"><img src="figures/badges/huggingface-models.svg" alt="Hugging Face Models"></a>
-  <a href="https://huggingface.co/spaces/CaiYuanhao/RSN"><img src="figures/badges/online-demo.svg" alt="Online Demo"></a><br>
-  <a href="https://caiyuanhao1998.github.io/RSN-Project/coco-leaderboard-2019.html"><img src="https://img.shields.io/badge/COCO_2019_Keypoints-Winner-FF5797" alt="COCO 2019 Keypoint Challenge winner"></a>
-  <a href="figures/2019_best_paper.png"><img src="https://img.shields.io/badge/COCO_2019-Best_Paper-FF5797" alt="Best Paper Award"></a>
-  <a href="https://zhuanlan.zhihu.com/p/112297707"><img src="https://img.shields.io/badge/Zhihu-知乎中文解读-0084FF" alt="知乎解读"></a>
+  <a href="https://huggingface.co/spaces/CaiYuanhao/RSN"><img src="figures/badges/online-demo.svg" alt="Online Demo | Pose Estimation"></a><br>
+  <a href="https://caiyuanhao1998.github.io/RSN-Project/coco-leaderboard-2019.html"><img src="figures/badges/coco-winner.svg" alt="COCO 2019 Keypoint Challenge winner"></a>
+  <a href="figures/2019_best_paper.png"><img src="figures/badges/coco-best-paper.svg" alt="Best Paper Award"></a>
+  <a href="https://zhuanlan.zhihu.com/p/112297707"><img src="figures/badges/zhihu.svg" alt="知乎 | 中文解读"></a>
 </p>
 
 
@@ -66,6 +66,22 @@ The RTMPose-X variant can reuse the COCO 2014 images by matching COCO image IDs.
 
 ## 3. Testing
 
+### Model Download
+
+Download the **RSN + RTMPose-X** weights from [Hugging Face](https://huggingface.co/CaiYuanhao/RSN/resolve/main/rsn-rtmpose-x.pth) into `checkpoints/`.
+
+```bash
+hf download CaiYuanhao/RSN config.json rsn-rtmpose-x.pth --local-dir checkpoints
+```
+
+### Gradio Demo
+
+[![RSN Gradio demo showing the original soccer photo and estimated poses for eight players](figures/gradio-demo.png)](https://huggingface.co/spaces/CaiYuanhao/RSN)
+
+```bash
+python app.py
+```
+
 ### Evaluation
 
 For the original experiments, set `-i` to the iteration in your `model_logs/<user>/<experiment>/iter-<iteration>.pth` checkpoint. Use the GPU count available on your machine.
@@ -90,8 +106,6 @@ RSN_RTMPOSE_DATA="$eval_cache" PYTHONPATH="$PWD/RTMPose-X:${PYTHONPATH:-$PWD}" \
 ```
 
 ```bash
-mkdir -p checkpoints
-curl -fL https://huggingface.co/CaiYuanhao/RSN/resolve/main/rsn-rtmpose-x.pth -o checkpoints/rsn-rtmpose-x.pth
 RSN_RTMPOSE_DATA="$eval_cache" torchrun --standalone --nproc-per-node=8 \
   RTMPose-X/evaluate.py --checkpoint checkpoints/rsn-rtmpose-x.pth \
   --output model_logs/rtmpose-x-validation --batch-size 32 --workers 4 --amp fp16
@@ -101,14 +115,12 @@ Evaluation uses H56 person detections and flip inference and writes `metrics.jso
 
 ### Inference on images and videos
 
-The pipeline downloads the released pose checkpoint and YOLOX-S detector on first use.
+The CLI and Gradio demo share `checkpoints/rsn-rtmpose-x.pth` and the cached YOLOX-S detector. Missing weights download automatically on first use.
 
 ```bash
 python RTMPose-X/pipeline.py input.jpg poses.jpg --device cuda
 python RTMPose-X/pipeline.py input.mp4 poses.mp4 --device cuda
 ```
-
-Launch the local browser demo with `RSN_DEVICE=cuda python RTMPose-X/app.py`.
 
 ## 4. Training
 

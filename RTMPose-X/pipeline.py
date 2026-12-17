@@ -20,6 +20,7 @@ from evaluate import fuse_model, load_model
 
 MODEL_REPO = 'CaiYuanhao/RSN'
 MODEL_FILE = 'rsn-rtmpose-x.pth'
+LOCAL_POSE_WEIGHTS = Path(__file__).resolve().parents[1] / 'checkpoints' / MODEL_FILE
 MODEL_SHA256 = '942d0be0bf9779c2bbef88d2a91cccb6ba6e122ec5bd7c12b81ff26ce958de04'
 DETECTOR_URL = 'https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_s.onnx'
 DETECTOR_SHA256 = 'c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063'
@@ -129,9 +130,22 @@ class YOLOXPersonDetector:
         return np.column_stack((boxes[picked], scores[picked]))
 
 
+def resolve_pose_weights(path=None):
+    """Use explicit weights, the repository checkpoint, then the Hub cache."""
+    path = path or os.environ.get('RSN_POSE_WEIGHTS')
+    if path:
+        return Path(path).expanduser()
+    return LOCAL_POSE_WEIGHTS if LOCAL_POSE_WEIGHTS.is_file() else download_pose()
+
+
+def resolve_detector_weights(path=None):
+    path = path or os.environ.get('RSN_DETECTOR_WEIGHTS')
+    return Path(path).expanduser() if path else download_detector()
+
+
 def load_pose_model(pose_weights, device):
     device = torch.device(device)
-    model = fuse_model(load_model(pose_weights or download_pose()).eval())
+    model = fuse_model(load_model(resolve_pose_weights(pose_weights)).eval())
     dtype = torch.float16 if device.type == 'cuda' else torch.float32
     model.to(dtype=dtype, memory_format=torch.channels_last)
     return model.to(device)
@@ -147,7 +161,7 @@ class PosePipeline:
         self.device = torch.device(device or ('cuda' if torch.cuda.is_available() else 'cpu'))
         self.pose_batch = pose_batch
         torch.set_num_threads(threads)
-        self.detector = YOLOXPersonDetector(detector_weights or download_detector(), threads, self.device)
+        self.detector = YOLOXPersonDetector(resolve_detector_weights(detector_weights), threads, self.device)
         self.model = (pose_model if pose_model is not None
                       else load_pose_model(pose_weights, self.device))
 

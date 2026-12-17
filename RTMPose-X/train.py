@@ -1450,6 +1450,31 @@ def completed_handoff(run, stage):
                 checkpoint=str(selected.relative_to(run.parent)), sha256=file_sha256(selected))
 
 
+# These entry points never participate in training or validation.
+INFERENCE_SOURCES = {'app.py', 'pipeline.py', 'usage_stats.py'}
+
+
+def _resume_matches(saved, current):
+    """Compare a legacy or current pipeline specification without rewriting its history."""
+    if not isinstance(saved, dict) or not isinstance(saved.get('sources'), dict):
+        return False
+    sources = saved['sources'].copy()
+    for name in INFERENCE_SOURCES:
+        sources.pop(name, None)
+
+    before, after = sources.get('train.py'), current['sources']['train.py']
+    if before != after:
+        # The guard lives in train.py. Accept only verified guard-only revisions.
+        manifest = ROOT/'configs'/'resume_compatibility.json'
+        if not manifest.is_file():
+            return False
+        versions = json.loads(manifest.read_text())
+        if after != versions['after'] or before not in versions['before']:
+            return False
+        sources['train.py'] = after
+    return dict(saved, sources=sources) == current
+
+
 def run_pipeline(plans, base, data, output, gpus, output_was_empty):
     files = ['annotations/person_keypoints_train2017.json', 'annotations/person_keypoints_val2017.json',
              'image_index.json', 'mpii_image_index.json', 'train_records.npz', 'mpii_train_records.npz',
@@ -1465,11 +1490,12 @@ def run_pipeline(plans, base, data, output, gpus, output_was_empty):
             raise ValueError(f"{stage['name']}: dataset counts do not match the recorded epoch length")
     specification = dict(plans=plans, gpus=gpus, base_sha256=file_sha256(base),
                          data={name:file_sha256(data/name) for name in files},
-                         sources={path.name:file_sha256(path) for path in sorted(ROOT.glob('*.py'))})
+                         sources={path.name:file_sha256(path) for path in sorted(ROOT.glob('*.py'))
+                                  if path.name not in INFERENCE_SOURCES})
     state_path = output/'pipeline.json'
     if state_path.is_file():
         state = json.loads(state_path.read_text())
-        if state['specification'] != specification:
+        if not _resume_matches(state['specification'], specification):
             raise ValueError('Recipe, runtime batch or input fingerprints changed. Use a new output directory.')
     else:
         output.mkdir(parents=True, exist_ok=True)

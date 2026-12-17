@@ -21,12 +21,12 @@ Install the [shared CUDA environment](../README.md#1-create-environment) and run
 ```bash
 python RTMPose-X/pipeline.py input.jpg poses.jpg --device cuda
 python RTMPose-X/pipeline.py input.mp4 poses.mp4 --device cuda
-RSN_DEVICE=cuda python RTMPose-X/app.py
+python app.py
 ```
 
-The pipeline downloads the published weights and YOLOX-S detector on first use. It batches person crops for CUDA pose inference. Add `--show-boxes` or `--flip` as needed. The video CLI streams frames to a downloadable H.264 MP4. The pose overlay is computed independently for each frame. [YOLOX](https://github.com/Megvii-BaseDetection/YOLOX)
+The CLI and Gradio demo reuse `checkpoints/rsn-rtmpose-x.pth` and the cached YOLOX-S detector. Missing weights download automatically on first use. The pipeline batches person crops for CUDA pose inference. Add `--show-boxes` or `--flip` as needed. The video CLI streams frames to a downloadable H.264 MP4. The pose overlay is computed independently for each frame. [YOLOX](https://github.com/Megvii-BaseDetection/YOLOX)
 
-The demo header shows completed image and video estimates for today and the last 30 calendar days in Pacific time. For a self-hosted demo, set `RSN_USAGE_DIR` to an existing writable, persistent directory. The Space mounts a private bucket at `/mnt/rsn-usage` and stores one anonymous marker per completed estimate.
+The Image and Video tabs share two confidence sliders and the Show boxes and Flip inference options. Choose an example below the input or upload a file, then select **Estimate poses**. The local demo uses a 960 px maximum video side and does not collect usage counts.
 
 The Python interface takes OpenCV BGR frames and returns the bounding box, detection confidence, and scored COCO joints for each person.
 
