@@ -1,6 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="199" height="20" viewBox="0 0 199 20" role="img" aria-labelledby="title">
   <title id="title">Online Demo · Pose Estimation</title>
   <defs>
+    <filter id="blur"><feGaussianBlur stdDeviation="1.6"/></filter>
     <clipPath id="corners"><rect width="199" height="20" rx="3"/></clipPath>
     <linearGradient id="shade" x2="0" y2="100%">
       <stop offset="0" stop-color="#bbb" stop-opacity=".1"/>
@@ -9,7 +10,7 @@
   </defs>
   <g clip-path="url(#corners)">
     <rect width="102" height="20" fill="#555"/>
-    <rect x="102" width="97" height="20" fill="#d4a000"/>
+    <rect x="102" width="97" height="20" fill="#d8b800"/>
     <rect width="199" height="20" fill="url(#shade)"/>
   </g>
   <!-- Hugging Face mark from https://huggingface.co/front/assets/huggingface_logo-noborder.svg -->
@@ -53,7 +54,8 @@
   <g text-anchor="middle" font-family="Verdana, Geneva, DejaVu Sans, sans-serif" font-size="11" text-rendering="geometricPrecision">
     <text x="58.5" y="15" fill="#010101" fill-opacity=".3" aria-hidden="true">Online Demo</text>
     <text x="58.5" y="14" fill="#fff">Online Demo</text>
-    <text x="150.5" y="15" fill="#010101" fill-opacity=".38" aria-hidden="true">Pose Estimation</text>
+    <text x="150.5" y="15" fill="#010101" fill-opacity=".8" filter="url(#blur)" aria-hidden="true">Pose Estimation</text>
+    <text x="150.5" y="15" fill="#010101" fill-opacity=".3" aria-hidden="true">Pose Estimation</text>
     <text x="150.5" y="14" fill="#fff">Pose Estimation</text>
   </g>
 </svg>
